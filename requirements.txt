@@ -1,0 +1,3 @@
+selenium>=4.6
+img2pdf
+pillow

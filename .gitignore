@@ -1,0 +1,12 @@
+# 개인 설정 (LMS 주소·저장 경로)
+lms_downloader_settings.json
+# 받은 강의자료 (저작권 있는 자료라 올리지 않음)
+downloads/
+LMS강의자료/
+*.pdf
+# Python
+__pycache__/
+*.pyc
+.venv/
+.idea/
+.vscode/
