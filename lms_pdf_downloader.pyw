@@ -112,12 +112,47 @@ def page_src(driver, i, timeout=15):
     raise TimeoutException(f"{i + 1}페이지 로딩 시간 초과")
 
 
-def fetch_image(driver, src):
+def fetch_image(driver, src, tries=3):
     driver.set_script_timeout(60)
-    res = driver.execute_async_script(FETCH_JS, src)
-    if not res or res.startswith("ERR:"):
-        raise RuntimeError(f"이미지 받기 실패: {res}")
-    return base64.b64decode(res.split(",", 1)[1])
+    last = None
+    for t in range(tries):
+        res = driver.execute_async_script(FETCH_JS, src)
+        if res and not res.startswith("ERR:"):
+            return base64.b64decode(res.split(",", 1)[1])
+        last = res
+        time.sleep(1 + t)  # 잠깐 쉬었다가 다시
+    raise RuntimeError(f"이미지 받기 실패({tries}번 시도): {last}")
+
+
+def count_pages(driver):
+    ids = driver.execute_script(
+        "return Array.from(document.querySelectorAll('[id^=\"thumb\"]')).map(e => e.id);")
+    return sum(1 for i in ids if re.fullmatch(r"thumb\d+", i))
+
+
+def unique_path(path):
+    """같은 이름 파일이 있으면 '이름 (2).pdf'처럼 번호를 붙임"""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    k = 2
+    while os.path.exists(f"{base} ({k}){ext}"):
+        k += 1
+    return f"{base} ({k}){ext}"
+
+
+def normalize_urls(text):
+    """줄 단위 주소 정리: 공백 제거, 중복 제거, http 붙이기"""
+    out = []
+    for line in text.splitlines():
+        u = line.strip()
+        if not u or u.startswith("#"):
+            continue
+        if not u.startswith("http"):
+            u = "https://" + u
+        if u not in out:
+            out.append(u)
+    return out
 
 
 def download_one(driver, url, save_root, n, log, progress, stop_flag, keep_images):
@@ -131,7 +166,7 @@ def download_one(driver, url, save_root, n, log, progress, stop_flag, keep_image
         log("  ✗ 문서 뷰어를 찾지 못했어요. 로그인 상태나 주소를 확인하세요.")
         return None
     title = get_title(driver, f"강의자료_{n}")
-    total = len(driver.find_elements(By.CSS_SELECTOR, "[id^='thumb']")) or 0
+    total = count_pages(driver)
     log(f"  제목: {title}" + (f"  ({total}페이지)" if total else ""))
 
     out_dir = os.path.join(save_root, title) if keep_images else save_root
@@ -158,7 +193,9 @@ def download_one(driver, url, save_root, n, log, progress, stop_flag, keep_image
     if not pages:
         log("  ✗ 받은 페이지가 없어요.")
         return None
-    pdf_path = os.path.join(out_dir, f"{title}.pdf")
+    if total and len(pages) < total:
+        log(f"  ! {total}페이지 중 {len(pages)}페이지만 받았어요. (부분 저장)")
+    pdf_path = unique_path(os.path.join(out_dir, f"{title}.pdf"))
     with open(pdf_path, "wb") as f:
         f.write(img2pdf.convert(pages))
     log(f"  ✓ 완료: {len(pages)}페이지 → {pdf_path}")
@@ -290,6 +327,17 @@ class App:
                             cur.append(u)
                     self.urls.delete("1.0", "end")
                     self.urls.insert("1.0", "\n".join(cur))
+                elif kind == "seturls":
+                    self.urls.delete("1.0", "end")
+                    self.urls.insert("1.0", "\n".join(val))
+                elif kind == "done":
+                    self.root.bell()
+                    try:  # 다른 창 보고 있어도 끝난 걸 알 수 있게 앞으로
+                        self.root.deiconify(); self.root.lift()
+                        self.root.attributes("-topmost", True)
+                        self.root.after(300, lambda: self.root.attributes("-topmost", False))
+                    except tk.TclError:
+                        pass
                 elif kind == "idle":
                     self.set_busy(False)
                 elif kind == "error":
@@ -363,6 +411,10 @@ class App:
 
         def job():
             found, last = [], None
+            try:
+                cur_handle = self.driver.current_window_handle
+            except Exception:
+                cur_handle = None
             for h in self.driver.window_handles:
                 self.driver.switch_to.window(h)
                 self.driver.switch_to.default_content()
@@ -376,6 +428,9 @@ class App:
                         s = fr.get_attribute("src") or ""
                         if "ubdoc" in s:
                             found.append(s)
+            if cur_handle in self.driver.window_handles:
+                self.driver.switch_to.window(cur_handle)  # 보던 탭으로 돌아가기
+            found = list(dict.fromkeys(found))
             if found:
                 self.q.put(("addurls", found))
                 self.log(f"자료 {len(found)}개를 목록에 추가했어요.")
@@ -400,7 +455,7 @@ class App:
             subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", d])
 
     def start(self):
-        urls = [u.strip() for u in self.urls.get("1.0", "end").splitlines() if u.strip()]
+        urls = normalize_urls(self.urls.get("1.0", "end"))
         if not urls:
             messagebox.showinfo("안내", "받을 강의자료가 없어요. ②에 자료를 추가해주세요.")
             return
@@ -413,12 +468,18 @@ class App:
         self.stop_flag.clear()
         keep = self.keep_images.get()
 
+        bad = [u for u in urls if "ubdoc" not in u]
+        if bad and not messagebox.askyesno(
+                "확인", f"강의자료 뷰어 주소(ubdoc)가 아닌 줄이 {len(bad)}개 있어요.\n그래도 받을까요?"):
+            return
+
         def job():
-            ok = 0
+            ok, failed = 0, []
             self.driver.switch_to.window(self.driver.window_handles[-1])
             for n, u in enumerate(urls, 1):
                 if self.stop_flag.is_set():
                     self.log("중지했어요.")
+                    failed.extend(urls[n - 1:])
                     break
                 self.q.put(("status", f"[{n}/{len(urls)}] 받는 중…"))
                 self.log(f"[{n}/{len(urls)}] {u}")
@@ -430,9 +491,22 @@ class App:
                 try:
                     if download_one(self.driver, u, save_root, n, self.log, prog, self.stop_flag, keep):
                         ok += 1
+                    else:
+                        failed.append(u)
                 except Exception as e:
+                    failed.append(u)
+                    if not self.driver_alive():
+                        self.log("  ✗ 브라우저가 닫혔어요. [브라우저 열기]로 다시 열고 로그인하세요.")
+                        failed.extend(urls[n:])
+                        break
                     self.log(f"  ✗ 실패: {e}")
-            self.q.put(("status", f"끝! {ok}/{len(urls)}개 PDF 저장 완료 → [폴더 열기]"))
+            # 성공한 건 목록에서 빼고, 실패·남은 것만 남겨서 바로 다시 받을 수 있게
+            self.q.put(("seturls", failed))
+            msg = f"끝! {ok}/{len(urls)}개 PDF 저장 완료 → [폴더 열기]"
+            if failed:
+                msg += f"  (실패 {len(failed)}개는 목록에 남겨뒀어요)"
+            self.q.put(("status", msg))
+            self.q.put(("done", None))
         self.run_bg(job)
 
     def stop(self):

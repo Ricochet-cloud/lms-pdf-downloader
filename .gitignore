@@ -10,3 +10,6 @@ __pycache__/
 .venv/
 .idea/
 .vscode/
+
+# 확장 zip 빌드 결과
+*.zip

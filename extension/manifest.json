@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "LMS 강의자료 PDF 다운로더",
+  "short_name": "LMS PDF",
+  "version": "1.0.0",
+  "description": "코스모스(Coursemos) LMS 문서 뷰어의 강의자료를 페이지 이미지로 모아 PDF 한 파일로 저장합니다.",
+  "permissions": ["activeTab", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "action": {
+    "default_title": "강의자료 PDF로 받기",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}
